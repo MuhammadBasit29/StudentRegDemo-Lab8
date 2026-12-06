@@ -72,6 +72,7 @@ time of its slowest job.
 * `.github/workflows/ci.yml`: the pipeline. It replaces the old "GitHub Actions Demo" workflow.
 * `frontend/.dockerignore`: keeps the Windows-only `node_modules` and `node/` folders committed in the repo out of the Linux container, so the frontend image uses its own clean `npm install`.
 * `.github/scripts/coverage_summary.py`: turns the JaCoCo and Vitest coverage reports into tables on the run page.
+* `backend/src/test/.../StudentValidatorTest.java` and `StudentModelTest.java`: new unit tests that raise backend branch coverage from 34.1 % to 84.1 % (see *Known state* below).
 * `api-tests/`: a new Maven module with 12 REST Assured tests for `/api/students` and `/api/courses`. It covers create, read, update and delete; enrolling and removing students; the full-course rule; and error responses (404 / 400).
 * `end2end-tests/`:
   * The two existing Selenium tests now read `FRONTEND_URL` and `SCREENSHOT_DIR` from the environment. The defaults are unchanged, so `podman compose --profile testing up end2end-tests` still works exactly as before.
@@ -171,10 +172,14 @@ click the annotation → screenshot or log artifact if it was API/E2E.**
 
 ## Known state of the project
 * The backend coverage gate (1c) enforces **80 % branch coverage** from `backend/pom.xml`.
-  The original README noted that the provided tests generate the report but fail the
-  `verify` step. If 1c is red on your fork, the gate is doing its job: it shows that
-  the existing unit tests don't yet reach the threshold. The 1c summary lists the
-  classes to target. I did not lower the threshold.
+  The provided unit tests only reached **34.1 %** (15 of 44 branches). The pipeline flagged
+  it, and its "lowest-covered classes" list pointed straight at the gaps. I added two
+  test classes, which brought it to **84.1 %** (37 of 44):
+  * `backend/.../validation/StudentValidatorTest.java`: 13 tests covering every branch of
+    `StudentValidator`, with boundary values (name/major of 255 vs 256 chars, GPA 0.0/4.0 vs -0.1/4.1).
+  * `backend/.../model/StudentModelTest.java`: 6 tests for `Student.getCourses()` (null, empty
+    and non-empty set) and `addCourse()` (existing set vs null set).
+  This is the pipeline doing its job: the gate failed, the summary showed where, and the fix was tests.
 * `DELETE /api/courses/{id}` binds `@PathVariable Long courseId` to a path variable
   named `{id}`. Spring can't match the names, so that endpoint is broken. The API
   tests don't cover it, to keep the suite green for the working endpoints. It's a
