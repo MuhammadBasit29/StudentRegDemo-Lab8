@@ -1,0 +1,10 @@
+# Keep host-built folders out of the Linux container image.
+# The repo's committed node_modules and node/ contain Windows-only binaries
+# (node.exe, rolldown/lightningcss win32 builds). Without this file the
+# Dockerfile's "COPY . ." would copy them over the Linux packages that
+# "npm install" just installed inside the container.
+node_modules
+node
+dist
+coverage
+test-results

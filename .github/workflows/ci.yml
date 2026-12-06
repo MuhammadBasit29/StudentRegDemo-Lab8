@@ -1,0 +1,399 @@
+# ============================================================================
+#  StudentRegDemo – Automated Testing Pipeline (CSCI 4325 Lab 8)
+#
+#  Stage 1  (fast, every push)          Frontend unit · Backend unit · Coverage gate
+#  Stage 2  (slow, master / PR / nightly) API tests (REST Assured) · UI/E2E (Selenium)
+#  Stage 3  (always)                    Pipeline dashboard
+#
+#  The README section "Lab 8 – Automated Testing Pipeline" explains the cadence and
+#  how to read the results.
+# ============================================================================
+name: CI Test Pipeline
+run-name: "🧪 Tests · ${{ github.event_name }} · ${{ github.ref_name }}"
+
+on:
+  # Every push to any branch: fast feedback (unit tests + coverage gate).
+  # Pushes to master also get the full suite (see FULL_SUITE below).
+  push:
+    branches: ['**']
+    paths-ignore: ['**/*.md', '.idea/**', '**/*.iml', '**/*.txt']
+  # Pull requests into master: the full suite must pass before merging.
+  pull_request:
+    branches: [master]
+    paths-ignore: ['**/*.md', '.idea/**', '**/*.iml', '**/*.txt']
+  # Nightly full run at 2:00 AM Central (08:00 UTC) to catch drift
+  # (new Chrome/driver versions, npm "^" ranges, base images) even on quiet days.
+  schedule:
+    - cron: '0 8 * * *'
+  # Manual "Run workflow" button on the Actions tab.
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Which tests to run'
+        type: choice
+        options: [full, fast]
+        default: full
+
+# A newer push to the same branch/PR cancels the older, now-outdated run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: '25'
+  NODE_VERSION: '22'
+  # Must match the <minimum> of the JaCoCo check rule in backend/pom.xml.
+  # Only used for the display; the pom is what actually enforces the gate.
+  BACKEND_BRANCH_COVERAGE_MIN: '0.80'
+  # true = run Stage 2 (API + E2E). Fast-only on feature-branch pushes.
+  FULL_SUITE: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'full') || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
+
+jobs:
+  # --------------------------------------------------------------------------
+  # STAGE 1 – fast tests (every push)
+  # --------------------------------------------------------------------------
+  frontend-unit:
+    name: "1a · Frontend unit tests (Vitest)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run unit tests with coverage
+        run: >
+          npx vitest run --coverage
+          --reporter=default --reporter=junit --outputFile.junit=test-results/junit.xml
+          --coverage.reporter=text --coverage.reporter=html --coverage.reporter=json-summary
+
+      - name: Publish test results
+        if: ${{ !cancelled() }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          check_name: Frontend unit tests
+          report_paths: frontend/test-results/junit.xml
+          annotate_only: true
+          detailed_summary: true
+          include_passed: true
+          fail_on_failure: false
+
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: python3 ../.github/scripts/coverage_summary.py vitest coverage/coverage-summary.json
+
+      - name: Upload coverage HTML report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage-report
+          path: frontend/coverage/
+          retention-days: 14
+
+  backend-unit:
+    name: "1b · Backend unit tests (JUnit + Mockito)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      # `test` runs the unit tests AND (via the jacoco plugin in the pom)
+      # records coverage data and writes the HTML/CSV report.
+      - name: Run unit tests
+        run: mvn -B -ntp test
+
+      - name: Publish test results
+        if: ${{ !cancelled() }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          check_name: Backend unit tests
+          report_paths: backend/target/surefire-reports/TEST-*.xml
+          annotate_only: true
+          detailed_summary: true
+          include_passed: true
+          fail_on_failure: false
+
+      # Hand the compiled classes + coverage data to the coverage-gate job.
+      - name: Save build output for the coverage gate
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-build
+          path: |
+            backend/target/classes/
+            backend/target/jacoco.exec
+          retention-days: 1
+
+      - name: Upload coverage HTML report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage-report
+          path: backend/target/site/jacoco/
+          retention-days: 14
+
+  coverage-gate:
+    name: "1c · Backend coverage gate (JaCoCo ≥ 80% branches)"
+    needs: backend-unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: backend-build
+          path: backend/target
+
+      - name: Regenerate report from recorded coverage data
+        run: mvn -B -ntp jacoco:report
+
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: python3 ../.github/scripts/coverage_summary.py jacoco target/site/jacoco/jacoco.csv "$BACKEND_BRANCH_COVERAGE_MIN"
+
+      # Runs the exact rule from backend/pom.xml (execution id "check-line-coverage").
+      # Fails this job if coverage is below the threshold.
+      - name: Enforce coverage threshold
+        run: mvn -B -ntp jacoco:check@check-line-coverage
+
+  # --------------------------------------------------------------------------
+  # STAGE 2 – slow tests (master, pull requests, nightly, manual)
+  # Only start once both unit-test jobs are green: no point spinning up
+  # containers for code that already fails its unit tests.
+  # --------------------------------------------------------------------------
+  api-tests:
+    name: "2a · API tests (REST Assured)"
+    needs: [frontend-unit, backend-unit]
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'full') || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Start backend (docker compose)
+        run: docker compose up -d --build backend
+
+      - name: Wait for backend to be ready
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:8080/api/students > /dev/null; then
+              echo "Backend is up after $((i*2))s"; exit 0
+            fi
+            sleep 2
+          done
+          echo "::error title=Backend did not start::No response from http://localhost:8080/api/students after 120s"
+          docker compose logs backend
+          exit 1
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Run API tests
+        working-directory: api-tests
+        env:
+          API_BASE_URL: http://localhost:8080
+        run: mvn -B -ntp test
+
+      - name: Publish test results
+        if: ${{ !cancelled() }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          check_name: API tests
+          report_paths: api-tests/target/surefire-reports/TEST-*.xml
+          annotate_only: true
+          detailed_summary: true
+          include_passed: true
+          fail_on_failure: false
+
+      - name: Save backend logs
+        if: ${{ !cancelled() }}
+        run: docker compose logs --no-color backend > backend.log
+
+      - name: Upload backend logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-tests-backend-log
+          path: backend.log
+          retention-days: 7
+
+      - name: Stop containers
+        if: ${{ always() }}
+        run: docker compose down
+
+  e2e-tests:
+    name: "2b · UI / End-to-End tests (Selenium)"
+    needs: [frontend-unit, backend-unit]
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'full') || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Start backend + frontend (docker compose)
+        run: docker compose up -d --build backend frontend
+
+      - name: Wait for the app to be ready
+        run: |
+          for i in $(seq 1 90); do
+            # Checks the UI *and* the UI->backend proxy in one request.
+            if curl -sf http://localhost:5173/api/students > /dev/null; then
+              echo "Frontend + backend are up after $((i*2))s"; exit 0
+            fi
+            sleep 2
+          done
+          echo "::error title=App did not start::No response from http://localhost:5173/api/students after 180s"
+          docker compose logs
+          exit 1
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      # The GitHub ubuntu runner already has Google Chrome installed;
+      # Selenium Manager picks the matching chromedriver automatically.
+      - name: Run Selenium tests (headless Chrome)
+        working-directory: end2end-tests
+        env:
+          FRONTEND_URL: http://localhost:5173
+          SCREENSHOT_DIR: ${{ github.workspace }}/end2end-tests/screenshots
+        run: mvn -B -ntp test
+
+      - name: Publish test results
+        if: ${{ !cancelled() }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          check_name: E2E tests
+          report_paths: end2end-tests/target/surefire-reports/TEST-*.xml
+          annotate_only: true
+          detailed_summary: true
+          include_passed: true
+          fail_on_failure: false
+
+      - name: Upload screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-screenshots
+          path: end2end-tests/screenshots/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Save container logs
+        if: ${{ failure() }}
+        run: docker compose logs --no-color > app.log
+
+      - name: Upload container logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-app-logs
+          path: app.log
+          retention-days: 7
+
+      - name: Stop containers
+        if: ${{ always() }}
+        run: docker compose down
+
+  # --------------------------------------------------------------------------
+  # STAGE 3 – one dashboard table for the whole run
+  # --------------------------------------------------------------------------
+  dashboard:
+    name: "3 · Pipeline result"
+    needs: [frontend-unit, backend-unit, coverage-gate, api-tests, e2e-tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build dashboard
+        env:
+          R_FE: ${{ needs.frontend-unit.result }}
+          R_BE: ${{ needs.backend-unit.result }}
+          R_COV: ${{ needs.coverage-gate.result }}
+          R_API: ${{ needs.api-tests.result }}
+          R_E2E: ${{ needs.e2e-tests.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          status() {
+            case "$1" in
+              success)   echo "✅ Passed" ;;
+              failure)   echo "❌ **FAILED**" ;;
+              cancelled) echo "🚫 Cancelled" ;;
+              skipped)   echo "⏭️ Skipped" ;;
+              *)         echo "❔ $1" ;;
+            esac
+          }
+          if [ "$FULL_SUITE" = "true" ]; then
+            why="full suite ($EVENT on \`$REF_NAME\`)"
+            slow_skip="⏭️ Skipped (an earlier stage failed)"
+          else
+            why="fast suite only (push to feature branch \`$REF_NAME\`)"
+            slow_skip="⏭️ Not scheduled for this trigger"
+          fi
+          slow() { [ "$1" = "skipped" ] && echo "$slow_skip" || status "$1"; }
+
+          failed=0
+          for r in "$R_FE" "$R_BE" "$R_COV" "$R_API" "$R_E2E"; do
+            [ "$r" = "failure" ] || [ "$r" = "cancelled" ] && failed=1
+          done
+          if [ $failed -eq 0 ]; then
+            headline="# ✅ All scheduled tests passed"
+          else
+            headline="# ❌ Pipeline failed – see the red rows below"
+          fi
+
+          {
+            echo "$headline"
+            echo
+            echo "**Trigger:** $why · **Commit:** \`${GITHUB_SHA::7}\`"
+            echo
+            echo "| # | Stage | Result | Runs on | Where to look if it fails |"
+            echo "|---|---|---|---|---|"
+            echo "| 1a | Frontend unit tests (Vitest) | $(status "$R_FE") | every push | *1a* job summary → failing test list |"
+            echo "| 1b | Backend unit tests (JUnit/Mockito) | $(status "$R_BE") | every push | *1b* job summary + red annotations on the test file |"
+            echo "| 1c | Backend coverage gate (JaCoCo) | $(status "$R_COV") | every push | *1c* summary → lowest-covered classes |"
+            echo "| 2a | API tests (REST Assured) | $(slow "$R_API") | master · PR · nightly · manual | *2a* summary + \`api-tests-backend-log\` artifact |"
+            echo "| 2b | UI / E2E tests (Selenium) | $(slow "$R_E2E") | master · PR · nightly · manual | *2b* summary + \`e2e-screenshots\` artifact |"
+            echo
+            echo "📦 Reports (coverage HTML, screenshots, logs) are under **Artifacts** at the bottom of the [run page]($RUN_URL)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          exit $failed

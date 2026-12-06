@@ -24,6 +24,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class FrontendAccessibilityTest {
 
     private WebDriver driver;
+    // Where the app lives. Defaults match docker compose (service name "frontend");
+    // the CI pipeline overrides them with environment variables.
+    private static final String FRONTEND_URL =
+            System.getenv().getOrDefault("FRONTEND_URL", "http://frontend:5173");
+    private static final String SCREENSHOT_DIR =
+            System.getenv().getOrDefault("SCREENSHOT_DIR", "/tests/screenshots");
 
     @BeforeEach
     public void setUp() {
@@ -45,7 +51,7 @@ public class FrontendAccessibilityTest {
     @Test
     public void testFrontendIsAccessible() {
         // 3. Navigate to the frontend using the Docker Compose service name
-        driver.get("http://frontend:5173/index.html");
+        driver.get(FRONTEND_URL + "/index.html");
 
         // 3.5 Take Screenshot
         takeScreenshot("frontend-load-success.png");
@@ -77,7 +83,7 @@ public class FrontendAccessibilityTest {
         try {
             File screenshot = ((TakesScreenshot) driver).getScreenshotAs(OutputType.FILE);
 
-            Path destination = Paths.get("/tests/screenshots/" + filename);
+            Path destination = Paths.get(SCREENSHOT_DIR, filename);
 
             Files.createDirectories(destination.getParent());
             Files.copy(screenshot.toPath(), destination, StandardCopyOption.REPLACE_EXISTING);

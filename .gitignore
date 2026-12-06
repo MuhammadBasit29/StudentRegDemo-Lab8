@@ -1,0 +1,7 @@
+# Build output
+target/
+
+# Test reports generated locally / in CI (published as pipeline artifacts instead)
+frontend/coverage/
+frontend/test-results/
+end2end-tests/screenshots/

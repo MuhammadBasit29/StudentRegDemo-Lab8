@@ -41,6 +41,12 @@ public class FrontendAccessibilityWaitsTest {
 
     private final int MAX_WAIT = 10;
     private WebDriver driver;
+    // Where the app lives. Defaults match docker compose (service name "frontend");
+    // the CI pipeline overrides them with environment variables.
+    private static final String FRONTEND_URL =
+            System.getenv().getOrDefault("FRONTEND_URL", "http://frontend:5173");
+    private static final String SCREENSHOT_DIR =
+            System.getenv().getOrDefault("SCREENSHOT_DIR", "/tests/screenshots");
 
     @BeforeEach
     public void setUp() {
@@ -67,7 +73,7 @@ public class FrontendAccessibilityWaitsTest {
     @Test
     public void testFrontendIsAccessible() {
         // 3. Navigate to the frontend using the Docker Compose service name
-        driver.get("http://frontend:5173/");
+        driver.get(FRONTEND_URL + "/");
 
         try {
             // 3.5.5 Wait for the page to load up to the courselist
@@ -123,7 +129,7 @@ public class FrontendAccessibilityWaitsTest {
         try {
             File screenshot = ((TakesScreenshot) driver).getScreenshotAs(OutputType.FILE);
 
-            Path destination = Paths.get("/tests/screenshots/" + filename);
+            Path destination = Paths.get(SCREENSHOT_DIR, filename);
 
             Files.createDirectories(destination.getParent());
             Files.copy(screenshot.toPath(), destination, StandardCopyOption.REPLACE_EXISTING);
