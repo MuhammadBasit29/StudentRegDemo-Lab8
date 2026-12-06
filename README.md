@@ -36,6 +36,55 @@ vitest includes a code coverage tool (v8) that is currently configured to run on
 `.github/workflows/ci.yml`, and it runs on GitHub's Ubuntu runners every time the
 repository changes.
 
+## Pipeline in action
+
+Screenshots from real runs of this pipeline on GitHub Actions. The images are in `docs/screenshots/`.
+
+### ✅ Green run: everything passes
+The run graph shows the stages and how they depend on each other. Jobs on the same
+level run in parallel.
+
+![Pipeline graph, all green](docs/screenshots/01-pipeline-graph-green.png)
+
+The **Pipeline result** dashboard gives one table for the whole run: each stage, its
+result, when it runs, and where to look if it fails.
+
+![Pipeline result dashboard, all passed](docs/screenshots/02-dashboard-green.png)
+
+Each test job lists every test with its result, so a failing test is easy to spot.
+
+| Frontend unit tests (24 tests) | API tests, REST Assured (12 tests) | UI / E2E tests, Selenium (4 tests) |
+|---|---|---|
+| ![Frontend unit tests](docs/screenshots/03-frontend-unit-tests.png) | ![API tests](docs/screenshots/06-api-tests.png) | ![E2E tests](docs/screenshots/07-e2e-tests.png) |
+
+Coverage is shown as a table with progress bars. The backend gate is marked PASS or FAIL.
+
+| Frontend coverage (Vitest / v8) | Backend coverage gate (JaCoCo ≥ 80 % branches) |
+|---|---|
+| ![Frontend coverage](docs/screenshots/04-frontend-coverage.png) | ![Backend coverage pass](docs/screenshots/05-backend-coverage-pass.png) |
+
+Selenium saves a screenshot of every test (the `e2e-screenshots` artifact). This one shows
+the student that the E2E test added through the form, read back from the real backend:
+
+![Selenium screenshot after adding a student](docs/screenshots/11-selenium-add-student.png)
+
+### ❌ Red run: the coverage gate catching a real problem
+The first full run of the pipeline failed. All the tests passed, but the coverage gate
+found that backend branch coverage was only **34.1 %**, below the 80 % threshold.
+
+![Pipeline graph with the coverage gate failing](docs/screenshots/08-pipeline-graph-red.png)
+
+The dashboard pointed straight at the red row, and the gate's summary showed the
+coverage numbers and the classes that needed tests:
+
+| Dashboard: one red row | Coverage gate: 34.1 %, FAIL |
+|---|---|
+| ![Dashboard with failure](docs/screenshots/09-dashboard-red.png) | ![Backend coverage fail](docs/screenshots/10-backend-coverage-fail.png) |
+
+Adding `StudentValidatorTest` and `StudentModelTest` raised coverage to **84.1 %**, and the
+next run was fully green. This red → diagnose → fix → green loop is exactly what the
+pipeline and its display are for.
+
 ## What the pipeline runs
 
 | Stage | Job | What it does | Tooling |
